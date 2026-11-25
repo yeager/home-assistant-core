@@ -84,7 +84,7 @@ class RpcSwitchDescription(RpcEntityDescription, SwitchEntityDescription):
     """Class to describe a RPC virtual switch."""
 
     is_on: Callable[[dict[str, Any]], bool]
-    method: Callable[[RpcDevice, int, bool], Awaitable[Any]]
+    method: Callable[[RpcDevice, int, bool], Awaitable[Any]] | None = None
 
 
 class RpcSwitch(ShellyRpcAttributeEntity, SwitchEntity):
@@ -116,17 +116,24 @@ class RpcSwitch(ShellyRpcAttributeEntity, SwitchEntity):
         """If switch is on."""
         return self.entity_description.is_on(self.status)
 
+    async def _async_set(self, value: bool) -> None:
+        """Set the switch value."""
+        if TYPE_CHECKING:
+            assert self.entity_description.method is not None
+
+        await self.entity_description.method(self.coordinator.device, self._id, value)
+
     @rpc_call
     @override
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on switch."""
-        await self.entity_description.method(self.coordinator.device, self._id, True)
+        await self._async_set(True)
 
     @rpc_call
     @override
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off switch."""
-        await self.entity_description.method(self.coordinator.device, self._id, False)
+        await self._async_set(False)
 
 
 class RpcConfigSwitch(RpcSwitch):
@@ -149,6 +156,18 @@ class RpcConfigSwitch(RpcSwitch):
         """If switch is on."""
         return self.entity_description.is_on(self.coordinator.device.config[self.key])
 
+    @override
+    async def _async_set(self, value: bool) -> None:
+        """Set the input lock config value."""
+        if self.key.startswith("cover:"):
+            await self.coordinator.device.cover_setconfig(
+                self._id, {"in_locked": value}
+            )
+        else:
+            await self.coordinator.device.switch_setconfig(
+                self._id, {"in_locked": value}
+            )
+
 
 class RpcCircuitBreakerSwitch(RpcSwitch):
     """Entity that controls a circuit breaker on RPC based Shelly devices."""
@@ -164,9 +183,7 @@ class RpcCircuitBreakerSwitch(RpcSwitch):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on circuit breaker."""
         try:
-            await self.entity_description.method(
-                self.coordinator.device, self._id, True
-            )
+            await self._async_set(True)
         except RpcCallError as err:
             if err.code == RPC_ERROR_CODE_REMOTE_DISABLED:
                 raise HomeAssistantError(
@@ -515,28 +532,12 @@ RPC_SWITCHES = (
     ),
     RpcSwitchDescription(
         key="in_locked",
-        components=("switch",),
+        components=("switch", "cover"),
         translation_key="input_lock",
         entity_category=EntityCategory.CONFIG,
         entity_registry_enabled_default=False,
         removal_condition=lambda config, _status, key: "in_locked" not in config[key],
         is_on=lambda config: bool(config["in_locked"]),
-        method=lambda device, id_, value: device.switch_setconfig(
-            id_, {"in_locked": value}
-        ),
-        entity_class=RpcConfigSwitch,
-    ),
-    RpcSwitchDescription(
-        key="in_locked",
-        components=("cover",),
-        translation_key="input_lock",
-        entity_category=EntityCategory.CONFIG,
-        entity_registry_enabled_default=False,
-        removal_condition=lambda config, _status, key: "in_locked" not in config[key],
-        is_on=lambda config: bool(config["in_locked"]),
-        method=lambda device, id_, value: device.cover_setconfig(
-            id_, {"in_locked": value}
-        ),
         entity_class=RpcConfigSwitch,
     ),
     RpcSwitchDescription(
